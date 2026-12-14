@@ -64,6 +64,23 @@ export type OrderAccess = { orderId: string; guestToken?: string };
 
 export type Reservation = OrderAccess & { tickets: Ticket[]; total: number };
 
+/**
+ * Devis d'un panier (POST /tickets/quote), avec ou sans compte : même calcul que la réservation.
+ * Le client paie le prix des billets fixé par l'organisateur + les frais de l'opérateur de paiement ;
+ * la commission Ticket241 est payée par l'organisateur et n'apparaît donc pas ici.
+ */
+export type QuoteLine = { categoryId: number; name: string; unitPrice: number; quantity: number; subtotal: number };
+
+export type Quote = {
+  lines: QuoteLine[];
+  /** Prix des billets (remises déduites). */
+  ticketsTotal: number;
+  /** Frais de l'opérateur de paiement (0 tant qu'aucun opérateur n'est branché). */
+  paymentFees: number;
+  /** Montant à payer = ticketsTotal + paymentFees. */
+  total: number;
+};
+
 export type SignupDraft = User & { password: string };
 
 /** Réponse de l'auth-service (login, verify-otp, resend-otp). */
@@ -110,6 +127,8 @@ export interface ApiService {
     import(eventIds: string[]): Promise<Event[]>;
   };
   orders: {
+    /** Prix du panier (billets + frais de paiement), sans rien réserver. Avec ou sans compte. */
+    quote(eventId: number, items: CartItem[]): Promise<Quote>;
     /** Avec compte si une session est ouverte, sinon sans compte (téléphone obligatoire). */
     reserve(req: ReserveRequest, guest: boolean): Promise<Reservation>;
     get(order: OrderAccess): Promise<Ticket[]>;
@@ -125,7 +144,8 @@ export interface ApiService {
     downloadPdf(ref: string): Promise<Blob>;
   };
   guestAccess: {
-    requestCode(phone: string): Promise<string>;
+    smsAvailable(): Promise<boolean>;
+    requestCode(phone: string, email: string | null, channel: 'SMS' | 'EMAIL'): Promise<string>;
     verify(phone: string, code: string): Promise<GuestSession>;
     tickets(sessionToken: string): Promise<Ticket[]>;
     downloadPdf(sessionToken: string, ref: string): Promise<Blob>;

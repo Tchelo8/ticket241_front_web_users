@@ -125,6 +125,64 @@ describe('apiService — commandes (ticket-service)', () => {
   });
 });
 
+describe('apiService — devis du panier (ticket-service)', () => {
+  const QUOTE = {
+    eventId: 7,
+    lines: [
+      { categoryId: 11, name: 'Standard', unitPrice: 5000, quantity: 2, subtotal: 10000 },
+      { categoryId: 12, name: 'VIP', unitPrice: '15000.00', quantity: 1, subtotal: '15000.00' },
+    ],
+    ticketsTotal: '25000.00',
+    paymentFees: 375,
+    total: '25375.00',
+    currency: 'XAF',
+  };
+
+  it('demande le devis sans compte, avec les catégories et quantités du panier', async () => {
+    const fetchMock = respond(200, QUOTE);
+    vi.stubGlobal('fetch', fetchMock);
+    const q = await apiService.orders.quote(7, [{ ticketCategoryId: 11, quantity: 2 }, { ticketCategoryId: 12, quantity: 1 }]);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe(API_BASE_URL + '/tickets/quote');
+    expect(init.method).toBe('POST');
+    expect(init.headers.Authorization).toBeUndefined();
+    expect(JSON.parse(init.body)).toEqual({ eventId: 7, items: [{ categoryId: 11, quantity: 2 }, { categoryId: 12, quantity: 1 }] });
+    expect(q).toEqual({
+      lines: [
+        { categoryId: 11, name: 'Standard', unitPrice: 5000, quantity: 2, subtotal: 10000 },
+        { categoryId: 12, name: 'VIP', unitPrice: 15000, quantity: 1, subtotal: 15000 },
+      ],
+      ticketsTotal: 25000,
+      paymentFees: 375,
+      total: 25375,
+    });
+  });
+
+  it('utilise la même route avec un compte (le JWT part si la session est ouverte)', async () => {
+    useAuth.getState().signIn(USER, 'jwt-123');
+    const fetchMock = respond(200, { ...QUOTE, paymentFees: 0, total: '25000' });
+    vi.stubGlobal('fetch', fetchMock);
+    const q = await apiService.orders.quote(7, [{ ticketCategoryId: 11, quantity: 2 }]);
+    expect(fetchMock.mock.calls[0][0]).toBe(API_BASE_URL + '/tickets/quote');
+    expect(q.paymentFees).toBe(0);
+    expect(q.total).toBe(25000);
+  });
+
+  it('remonte le refus du serveur (vente fermée…) en ApiError avec son message', async () => {
+    vi.stubGlobal('fetch', respond(400, { status: 400, message: 'La vente des billets est terminée' }));
+    const err = await apiService.orders.quote(7, [{ ticketCategoryId: 11, quantity: 1 }]).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 400, serverMessage: 'La vente des billets est terminée' });
+  });
+
+  it('tolère une réponse sans lignes', async () => {
+    vi.stubGlobal('fetch', respond(200, { lines: null, ticketsTotal: 0, paymentFees: 0, total: 0 }));
+    await expect(apiService.orders.quote(7, [{ ticketCategoryId: 11, quantity: 1 }])).resolves.toEqual({
+      lines: [], ticketsTotal: 0, paymentFees: 0, total: 0,
+    });
+  });
+});
+
 describe('apiService — billets retrouvés par code (sans compte)', () => {
   it('envoie le numéro puis ouvre une session avec le code', async () => {
     const fetchMock = vi.fn()
@@ -133,13 +191,29 @@ describe('apiService — billets retrouvés par code (sans compte)', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify([apiTicket({ status: 'PAID' })]), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
 
-    await expect(apiService.guestAccess.requestCode('074 12 34 56')).resolves.toContain('Code envoyé');
+    await expect(apiService.guestAccess.requestCode('074 12 34 56', ' awa@test.com ', 'EMAIL')).resolves.toContain('Code envoyé');
     const session = await apiService.guestAccess.verify('074123456', '123456');
     const tickets = await apiService.guestAccess.tickets(session.sessionToken);
 
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ phone: '074123456' });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ phone: '074123456', email: 'awa@test.com', channel: 'EMAIL' });
     expect(fetchMock.mock.calls[2][1].headers['X-Guest-Session']).toBe('s-1');
     expect(tickets[0]).toMatchObject({ status: 'PAID', qrCode: 't-1|TKT|jeton' });
+  });
+});
+
+describe('apiService — récupération par SMS', () => {
+  it('demande le code par SMS sans e-mail', async () => {
+    const fetchMock = respond(200, { message: 'Code envoyé par SMS' });
+    vi.stubGlobal('fetch', fetchMock);
+    await apiService.guestAccess.requestCode('074 12 34 56', null, 'SMS');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ phone: '074123456', channel: 'SMS' });
+  });
+
+  it('suit le serveur pour proposer le SMS, et ne le propose pas en cas d’erreur', async () => {
+    vi.stubGlobal('fetch', respond(200, { sms: true, email: true }));
+    await expect(apiService.guestAccess.smsAvailable()).resolves.toBe(true);
+    vi.stubGlobal('fetch', respond(503, { message: 'indisponible' }));
+    await expect(apiService.guestAccess.smsAvailable()).resolves.toBe(false);
   });
 });
 

@@ -20,7 +20,16 @@ import {
   type ApiTicket,
 } from './ticketAdapter';
 import type { PaymentMethod, User } from '../types';
-import { ApiError, OtpError, type ApiService, type AuthResponse, type EmailAlerts, type OrderAccess, type Session } from './types';
+import {
+  ApiError,
+  OtpError,
+  type ApiService,
+  type AuthResponse,
+  type EmailAlerts,
+  type OrderAccess,
+  type Quote,
+  type Session,
+} from './types';
 
 export * from './types';
 
@@ -41,6 +50,9 @@ export const ENDPOINTS = {
   favorite: (uuid: string) => `/events/favorites/${enc(uuid)}`,
   favoritesImport: '/events/favorites/import',
 
+  // Devis du panier (route publique : avec ou sans compte)
+  quote: '/tickets/quote',
+
   // Commandes avec compte (JWT)
   reserve: '/tickets/reserve',
   order: (orderId: string) => `/tickets/order/${enc(orderId)}`,
@@ -55,6 +67,7 @@ export const ENDPOINTS = {
   guestOrderPdf: (orderId: string) => `/tickets/guest/orders/${enc(orderId)}/download`,
 
   // Billets sans compte retrouvés par code (session dans X-Guest-Session)
+  guestAccessOptions: '/tickets/guest/access/options',
   guestCodeRequest: '/tickets/guest/access/request',
   guestCodeVerify: '/tickets/guest/access/verify',
   guestTickets: '/tickets/guest/access/tickets',
@@ -176,6 +189,29 @@ export const API_PAYMENT_METHOD: Record<PaymentMethod, string> = {
 const guestHeaders = (order: OrderAccess) =>
   order.guestToken ? { [GUEST_TOKEN_HEADER]: order.guestToken } : undefined;
 
+/** Devis tel que renvoyé par ticket-service (QuoteResponseDto). */
+type ApiQuote = {
+  lines: { categoryId: number; name: string; unitPrice: number | string; quantity: number; subtotal: number | string }[] | null;
+  ticketsTotal: number | string;
+  paymentFees: number | string;
+  total: number | string;
+};
+
+const amount = (v: number | string | null | undefined) => Number(v) || 0;
+
+export const toQuote = (q: ApiQuote): Quote => ({
+  lines: (q.lines ?? []).map((l) => ({
+    categoryId: l.categoryId,
+    name: l.name,
+    unitPrice: amount(l.unitPrice),
+    quantity: l.quantity,
+    subtotal: amount(l.subtotal),
+  })),
+  ticketsTotal: amount(q.ticketsTotal),
+  paymentFees: amount(q.paymentFees),
+  total: amount(q.total),
+});
+
 /** Billets réservés (prêts à payer) d'une commande. */
 const payableIds = (tickets: { status: string; id: number }[]) => tickets.filter((t) => t.status === 'RESERVED').map((t) => t.id);
 
@@ -221,6 +257,12 @@ export const apiService: ApiService = {
       ),
   },
   orders: {
+    // Même calcul que la réservation ; ne réserve aucune place
+    quote: (eventId, items) =>
+      request<ApiQuote>(ENDPOINTS.quote, {
+        method: 'POST',
+        body: { eventId, items: items.map((i) => ({ categoryId: i.ticketCategoryId, quantity: i.quantity })) },
+      }).then(toQuote),
     reserve: async (req, guest) => {
       const phone = phoneDigits(req.phone);
       if (guest) {
@@ -295,10 +337,18 @@ export const apiService: ApiService = {
     downloadPdf: (ref) => request<Blob>(ENDPOINTS.ticketPdf(ref), { as: 'blob' }),
   },
   guestAccess: {
-    requestCode: (phone) =>
-      request<{ message: string }>(ENDPOINTS.guestCodeRequest, { method: 'POST', body: { phone: phoneDigits(phone) } }).then(
-        (r) => r?.message ?? '',
-      ),
+    // Récupération par SMS proposée par le serveur (premier choix dès que l'envoi de SMS est activé)
+    smsAvailable: () =>
+      request<{ sms: boolean; email: boolean }>(ENDPOINTS.guestAccessOptions)
+        .then((r) => r?.sms === true)
+        .catch(() => false),
+    // SMS : le code part au numéro (toutes ses commandes payées). EMAIL : il part à cet e-mail, seulement
+    // si une commande payée existe avec ce numéro ET cet e-mail
+    requestCode: (phone, email, channel) =>
+      request<{ message: string }>(ENDPOINTS.guestCodeRequest, {
+        method: 'POST',
+        body: { phone: phoneDigits(phone), ...(email?.trim() ? { email: email.trim() } : {}), channel },
+      }).then((r) => r?.message ?? ''),
     verify: (phone, code) =>
       request<{ sessionToken: string; expiresAt: string }>(ENDPOINTS.guestCodeVerify, {
         method: 'POST',

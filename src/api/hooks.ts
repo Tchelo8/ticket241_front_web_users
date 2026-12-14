@@ -1,10 +1,10 @@
 /** Hooks TanStack Query : toutes les lectures passent par `apiService`. */
 import { useEffect } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../store/auth';
 import { usePrefs } from '../store/prefs';
 import type { Event } from '../types';
-import { apiService, type OrderAccess } from './apiService';
+import { apiService, type CartItem, type OrderAccess } from './apiService';
 
 export const useEvents = () => useQuery({ queryKey: ['events'], queryFn: () => apiService.events.list(), staleTime: 60_000 });
 
@@ -26,6 +26,20 @@ export const useTickets = () => {
 
 export const useTicket = (ref: string | undefined) =>
   useQuery({ queryKey: ['ticket', ref], queryFn: () => apiService.tickets.get(ref!), enabled: !!ref });
+
+/**
+ * Devis du panier (billets + frais de paiement), recalculé par le serveur à chaque changement de quantité.
+ * Les données précédentes restent affichées pendant le recalcul (`isPlaceholderData`).
+ */
+export const useQuote = (eventId: number | undefined, items: CartItem[]) =>
+  useQuery({
+    queryKey: ['quote', eventId, items.map((i) => `${i.ticketCategoryId}x${i.quantity}`).join(',')],
+    queryFn: () => apiService.orders.quote(eventId!, items),
+    enabled: !!eventId && items.length > 0,
+    placeholderData: keepPreviousData,
+    staleTime: 30_000,
+    retry: 1,
+  });
 
 /** Billets d'une commande (avec compte ou avec le jeton invité), relus toutes les 3 s si `poll`. */
 export const useOrder = (order: OrderAccess | undefined, poll = false) =>

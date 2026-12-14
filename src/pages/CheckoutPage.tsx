@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Check, EnvelopeSimple, Info, Trash, User, WarningCircle } from '@phosphor-icons/react';
-import { useEvent } from '../api/hooks';
+import { useEvent, useQuote } from '../api/hooks';
 import { ApiError, apiService, type OrderAccess } from '../api/apiService';
 import { DoubleRule } from '../components/DoubleRule';
 import { PaymentMethodCard } from '../components/PaymentMethodCard';
@@ -12,7 +12,7 @@ import { useAuth, fullName } from '../store/auth';
 import { cartCount, useCart } from '../store/cart';
 import { METHODS, useCheckout } from '../store/checkout';
 import { useGuestOrders } from '../store/guestOrders';
-import { subtotal, ticketPrice } from '../lib/events';
+import { ticketPrice } from '../lib/events';
 import { fcfa, formatLongDate, formatTime, phoneDigits, refundDelay } from '../lib/format';
 import { cx } from '../lib/cx';
 import type { PaymentMethod, Ticket } from '../types';
@@ -39,6 +39,12 @@ export async function waitForReservedSeats(order: OrderAccess): Promise<Ticket[]
   }
   throw new Error('timeout');
 }
+
+/** Message affichable quand le serveur n'a pas pu calculer le montant à payer (devis). */
+export const quoteErrorMessage = (err: unknown): string => {
+  if (err instanceof ApiError && err.serverMessage && err.status < 500) return err.serverMessage;
+  return 'Le montant à payer ne peut pas être calculé pour le moment. Réessayez dans quelques instants.';
+};
 
 /** Message affichable pour une erreur de réservation ou de paiement. */
 export const checkoutErrorMessage = (err: unknown, provider: string): string => {
@@ -77,12 +83,29 @@ export function CheckoutPage() {
 
   const guest = !user;
   const count = cartCount(cart);
-  const sub = ev && cart ? subtotal(ev, cart.lines) : 0;
+
+  // Montant à payer calculé par le serveur (même calcul que la réservation), à chaque changement de quantité
+  const items = useMemo(
+    () =>
+      cart
+        ? Object.entries(cart.lines)
+            .filter(([, q]) => q > 0)
+            .map(([id, quantity]) => ({ ticketCategoryId: Number(id), quantity }))
+        : [],
+    [cart],
+  );
+  const quoteQuery = useQuote(ev?.numericId, items);
+  const quote = quoteQuery.data;
+  const quoteFailed = quoteQuery.isError && count > 0;
+  // Un devis des anciennes quantités (affiché pendant le recalcul) ne permet pas de payer
+  const quoteReady = !!quote && !quoteFailed && !quoteQuery.isPlaceholderData && count > 0;
   const nameOk = buyer.name.trim().split(/\s+/).filter(Boolean).length >= 2;
   const phoneOk = phoneDigits(buyer.phone).length >= 8;
   const emailOk = !buyer.email.trim() || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(buyer.email.trim());
   const tooMany = guest && count > GUEST_MAX_TICKETS;
-  const canPay = count > 0 && !tooMany && terms && nameOk && phoneOk && emailOk && !METHODS[method].disabled && !!ev;
+  // Sans compte, l'e-mail est obligatoire : les billets y sont envoyés et il permet de les retrouver
+  const emailProvided = !guest || buyer.email.trim().length > 0;
+  const canPay = count > 0 && !tooMany && terms && nameOk && phoneOk && emailOk && emailProvided && !METHODS[method].disabled && !!ev && quoteReady;
   const busy = payment.stage === 'busy';
   const mi = METHODS[method];
   const state: PayButtonState = busy ? 'loading' : canPay ? 'idle' : 'disabled';
@@ -193,7 +216,7 @@ export function CheckoutPage() {
                 error={!phoneOk && 'Le numéro doit compter au moins 8 chiffres.'}
               />
               <TextField
-                label={guest ? 'Adresse e-mail (facultatif)' : 'Adresse e-mail'}
+                label="Adresse e-mail"
                 type="email"
                 icon={<EnvelopeSimple size={18} />}
                 value={buyer.email}
@@ -205,7 +228,7 @@ export function CheckoutPage() {
             </div>
             <div className={s.fieldsHint}>
               La demande de paiement sera envoyée sur ce numéro.
-              {guest && ' Avec un e-mail, vous recevez vos billets en PDF et pouvez les retrouver plus tard.'}
+              {guest && ' Vos billets vous sont envoyés en PDF à cet e-mail, qui vous permet aussi de les retrouver plus tard.'}
             </div>
           </section>
 
@@ -267,16 +290,26 @@ export function CheckoutPage() {
             )}
           </div>
           <div className={s.totals}>
-            <div className={s.priceRow}><span className={s.priceLabel}>Prix des billets</span><span className={s.priceValue}>{fcfa(sub)}</span></div>
             <div className={s.priceRow}>
-              <span className={s.priceLabel}>Frais de service</span>
-              <span className={s.priceValue}>Calculés à la réservation</span>
+              <span className={s.priceLabel}>Billets</span>
+              <span className={s.priceValue}>{quote && count > 0 ? fcfa(quote.ticketsTotal) : '…'}</span>
             </div>
+            {quote && count > 0 && quote.paymentFees > 0 && (
+              <div className={s.priceRow}>
+                <span className={s.priceLabel}>Frais de paiement</span>
+                <span className={s.priceValue}>{fcfa(quote.paymentFees)}</span>
+              </div>
+            )}
             <div className={s.totalRule} />
             <div className={s.total}>
-              <span className={s.totalLabel}>Sous-total</span>
-              <span className={s.totalValue}>{fcfa(sub)}</span>
+              <span className={s.totalLabel}>Total</span>
+              <span className={s.totalValue}>{quote && count > 0 ? fcfa(quote.total) : '…'}</span>
             </div>
+            {quoteFailed && (
+              <div className={s.payHint} role="alert">
+                {quoteErrorMessage(quoteQuery.error)}
+              </div>
+            )}
             {tooMany && (
               <div className={s.payHint} role="alert">
                 Sans compte, {GUEST_MAX_TICKETS} billets au maximum par commande. Connectez-vous pour en prendre davantage.
@@ -288,12 +321,20 @@ export function CheckoutPage() {
               <span>J'accepte les <Link to="/conditions-de-vente">conditions de vente</Link> et confirme mon achat.</span>
             </label>
             <div className={s.pay}>
-              <PayButton state={state} amountLabel={fcfa(sub)} providerName={mi.name} onClick={pay} describedBy="pay-hint" />
+              <PayButton
+                state={state}
+                amountLabel={quoteReady && quote ? fcfa(quote.total) : '…'}
+                providerName={mi.name}
+                onClick={pay}
+                describedBy="pay-hint"
+              />
             </div>
             <div className={s.payHint} id="pay-hint" aria-live="polite">
               {step || (canPay || busy
                 ? `Le montant exact (frais compris) s'affiche sur votre téléphone ${mi.name}`
-                : 'Complétez vos coordonnées et acceptez les conditions')}
+                : count > 0 && !quoteReady && !quoteFailed
+                  ? 'Calcul du montant à payer…'
+                  : 'Complétez vos coordonnées et acceptez les conditions')}
             </div>
           </div>
         </aside>

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, apiService } from '../api/apiService';
 import type { Ticket } from '../types';
-import { checkoutErrorMessage, waitForReservedSeats } from './CheckoutPage';
+import { checkoutErrorMessage, quoteErrorMessage, waitForReservedSeats } from './CheckoutPage';
 import { orderOutcome } from './WaitingPage';
 
 const ticket = (over: Partial<Ticket> = {}): Ticket => ({
@@ -43,5 +43,12 @@ describe('Suivi d’une commande', () => {
       .toBe('Limite de 4 billet(s) par personne');
     expect(checkoutErrorMessage(new ApiError(503, undefined, {}), 'Airtel Money')).toContain('indisponible');
     expect(checkoutErrorMessage(new TypeError('Failed to fetch'), 'Airtel Money')).toContain('Airtel Money');
+  });
+
+  it('explique pourquoi le montant à payer ne peut pas être calculé', () => {
+    expect(quoteErrorMessage(new ApiError(400, undefined, { message: 'La vente des billets est terminée' })))
+      .toBe('La vente des billets est terminée');
+    expect(quoteErrorMessage(new ApiError(503, undefined, {}))).toContain('ne peut pas être calculé');
+    expect(quoteErrorMessage(new TypeError('Failed to fetch'))).toContain('ne peut pas être calculé');
   });
 });
