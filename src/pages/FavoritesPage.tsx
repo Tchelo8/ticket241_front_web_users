@@ -25,13 +25,14 @@ export function FavoritesPage() {
       {favs.length === 0 ? (
         <EmptyState
           lottie={nofavAnim}
-          caption="Vos favoris"
+          caption="Aucun évènement en favoris"
           title="Rien de gardé"
           titleItalic="pour l'instant."
           body="Cliquez sur le cœur d'un événement et il vous attendra ici, avec son prix et sa date."
-          cta={<Link to="/explorer" className="btn btn--primary"><Compass size={19} />Explorer les événements</Link>}
+          cta={<Link to="/explorer" className="btn btn--primary">Explorer les événements</Link>}
           secondary={<Link to="/" className="btn btn--outline">Voir l'affiche</Link>}
         />
+        // <Compass size={19} />
       ) : (
         <div className={s.grid}>
           {favs.map((e) => (
